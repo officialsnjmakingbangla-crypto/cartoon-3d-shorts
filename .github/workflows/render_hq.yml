@@ -1,0 +1,116 @@
+name: Render HQ Cartoon 3D Short
+
+on:
+  workflow_dispatch:
+    inputs:
+      quality:
+        description: "Video quality"
+        required: true
+        default: "1080p"
+        type: choice
+        options:
+          - "720p"
+          - "1080p"
+      effects:
+        description: "Post effects"
+        required: true
+        default: "balanced"
+        type: choice
+        options:
+          - "balanced"
+          - "full"
+          - "fast"
+      captions:
+        description: "Show captions (keep false to add your own later)"
+        required: true
+        default: false
+        type: boolean
+      frames:
+        description: "Frame range ('all' for full video, or e.g. '0-300')"
+        required: true
+        default: "all"
+        type: string
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Unzip project
+        run: |
+          mkdir -p work
+          unzip -q -o github-cartoon-3d-hq.zip -d work
+
+      - name: Install system libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || sudo apt-get install -y -qq libasound2
+
+      - name: Install Python & npm packages
+        run: |
+          pip install -q edge-tts numpy scipy pillow
+          cd work && npm install --no-audit --no-fund
+
+      - name: Prepare voice (use uploaded voice.mp3/wav if present)
+        run: |
+          mkdir -p work/voice work/public/voice
+          if [ -f "voice.wav" ]; then
+            ffmpeg -y -i voice.wav -ar 48000 -ac 1 work/voice/voice.wav
+            echo "[]" > work/voice/words.json
+            echo "[]" > work/public/voice/words.json
+          elif [ -f "voice.mp3" ]; then
+            ffmpeg -y -i voice.mp3 -ar 48000 -ac 1 work/voice/voice.wav
+            echo "[]" > work/voice/words.json
+            echo "[]" > work/public/voice/words.json
+          else
+            cd work && python3 scripts/generate_hindi_voice.py
+          fi
+
+      - name: Mix SFX & background music
+        run: |
+          cd work && python3 audio/mix.py || echo "Using voice only"
+
+      - name: Render HQ Three.js video
+        run: |
+          cd work && mkdir -p out
+          if [ "${{ inputs.quality }}" = "1080p" ]; then
+            SCALE="1"; CRF="18"; DPR="1"
+          else
+            SCALE="0.6667"; CRF="20"; DPR="0.6667"
+          fi
+          if [ "${{ inputs.effects }}" = "full" ]; then
+            POST='{"dpr":'"$DPR"',"ink":true,"lens":true,"bloom":true,"grade":true}'
+          elif [ "${{ inputs.effects }}" = "balanced" ]; then
+            POST='{"dpr":'"$DPR"',"ink":true,"lens":false,"bloom":false,"grade":true}'
+          else
+            POST='{"dpr":'"$DPR"',"ink":false,"lens":false,"bloom":false,"grade":false}'
+          fi
+          PROPS='{"captions":${{ inputs.captions }},"post":'"$POST"'}'
+          FRAME_FLAG=""
+          if [ "${{ inputs.frames }}" != "all" ] && [ -n "${{ inputs.frames }}" ]; then
+            FRAME_FLAG="--frames=${{ inputs.frames }}"
+          fi
+          npx remotion render src/index.ts BridgeShort out/video_raw.mp4 $FRAME_FLAG --codec h264 --crf "$CRF" --scale "$SCALE" --gl=swiftshader --concurrency=2 --timeout=120000 --props="$PROPS"
+
+      - name: Mux audio into final MP4
+        run: |
+          cd work
+          AUDIO_FILE="audio/mix.wav"
+          if [ ! -f "$AUDIO_FILE" ]; then AUDIO_FILE="voice/voice.wav"; fi
+          ffmpeg -y -i out/video_raw.mp4 -i "$AUDIO_FILE" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest out/final_short.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-cartoon-3d-short
+          path: work/out/final_short.mp4
+          retention-days: 14
