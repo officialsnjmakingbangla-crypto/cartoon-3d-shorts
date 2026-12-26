@@ -169,13 +169,16 @@ jobs:
 
       - name: Join all clips & mux SFX/music/voice
         run: |
-          mkdir -p final
-          ls -1 chunks/chunk_*.mp4 | sort | sed "s/^/file '/;s/$/'/" > chunks/list.txt
-          ffmpeg -y -f concat -safe 0 -i chunks/list.txt -c copy final/video_raw.mp4
-          AUDIO="audio_in/audio/mix.wav"
-          if [ ! -f "$AUDIO" ]; then AUDIO="audio_in/voice/voice.wav"; fi
+         mkdir -p final
+          find chunks -name "chunk_*.mp4" | sort | xargs -I{} realpath "{}" | sed "s/^/file '/;s/$/'/" > list.txt
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy final/video_raw.mp4
+          AUDIO=$(find audio_in -name "mix.wav" | head -n 1)
+          if [ -z "$AUDIO" ]; then AUDIO=$(find audio_in -name "voice.wav" | head -n 1); fi
           ffmpeg -y -i final/video_raw.mp4 -i "$AUDIO" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest final/final_short.mp4
 
+          
+        
+          
       - uses: actions/upload-artifact@v4
         with:
           name: final-cartoon-3d-short
