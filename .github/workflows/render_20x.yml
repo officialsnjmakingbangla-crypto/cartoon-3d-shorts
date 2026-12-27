@@ -133,6 +133,7 @@ jobs:
             cd work
             npx remotion render src/index.ts BridgeShort "../out/chunk_${PAD}.mp4" \
               --frames=${START}-${END} \
+              --timeout=180000 \
               --scale=${SCALE} \
               --crf=${CRF} \
               --concurrency=2 \
