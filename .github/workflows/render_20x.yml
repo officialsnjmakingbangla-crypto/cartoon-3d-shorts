@@ -35,9 +35,13 @@ jobs:
       - name: Unzip & install audio libs
         run: |
           mkdir -p work
-          unzip -q -o github-cartoon-3d-hq.zip -d work
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+          sudo apt-get install -y -qq ffmpeg p7zip-full
+          if [ -f "github-cartoon-3d-hq.7z" ]; then
+            7z x -y -owork github-cartoon-3d-hq.7z
+          else
+            unzip -q -o github-cartoon-3d-hq.zip -d work || 7z x -y -owork github-cartoon-3d-hq.zip
+          fi
           pip install -q edge-tts numpy scipy
 
       - name: Prepare Hindi voice (uses voice.mp3/wav if uploaded)
@@ -100,9 +104,13 @@ jobs:
       - name: Unzip project & install libs
         run: |
           mkdir -p work out
-          unzip -q -o github-cartoon-3d-hq.zip -d work
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 || true
+          sudo apt-get install -y -qq ffmpeg p7zip-full libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 || true
+          if [ -f "github-cartoon-3d-hq.7z" ]; then
+            7z x -y -owork github-cartoon-3d-hq.7z
+          else
+            unzip -q -o github-cartoon-3d-hq.zip -d work || 7z x -y -owork github-cartoon-3d-hq.zip
+          fi
           cd work && npm install --no-audit --no-fund
 
       - uses: actions/download-artifact@v4
@@ -170,16 +178,13 @@ jobs:
 
       - name: Join all clips & mux SFX/music/voice
         run: |
-         mkdir -p final
+          mkdir -p final
           find chunks -name "chunk_*.mp4" | sort | xargs -I{} realpath "{}" | sed "s/^/file '/;s/$/'/" > list.txt
           ffmpeg -y -f concat -safe 0 -i list.txt -c copy final/video_raw.mp4
           AUDIO=$(find audio_in -name "mix.wav" | head -n 1)
           if [ -z "$AUDIO" ]; then AUDIO=$(find audio_in -name "voice.wav" | head -n 1); fi
           ffmpeg -y -i final/video_raw.mp4 -i "$AUDIO" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest final/final_short.mp4
 
-          
-        
-          
       - uses: actions/upload-artifact@v4
         with:
           name: final-cartoon-3d-short
