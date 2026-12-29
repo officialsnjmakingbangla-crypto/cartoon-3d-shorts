@@ -1,0 +1,292 @@
+name: Combo Car + Engine 3D Short (9:16)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "qa_only = 3 min dual contact sheet | full = complete merged video"
+        required: true
+        default: "full"
+        type: choice
+        options:
+          - "full"
+          - "qa_only"
+      fps:
+        description: "24fps (faster cinematic) or 30fps"
+        required: true
+        default: "24"
+        type: choice
+        options:
+          - "24"
+          - "30"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20 & Python 3.11
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Clone Simulab & Inkworks and install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg git
+          git clone --depth 1 https://github.com/ecapri-dev/simulab-skill.git simulab
+          git clone --depth 1 https://github.com/Moh4696/inkworks-skill.git inkworks
+          (cd simulab && node tools/build.mjs demos/lab25-f1)
+          pip install -q playwright numpy scipy pillow edge-tts
+          python -m playwright install --with-deps chromium
+
+      - name: Prepare Hindi Voiceover & Soft Ducked Audio Mix
+        run: |
+          mkdir -p out voice
+          cat << 'EOF' > make_audio.py
+          import asyncio, math, os, subprocess, wave
+          import numpy as np
+          from scipy.signal import butter, lfilter
+
+          SR = 48000
+          DEFAULT_SCRIPT = (
+              "क्या आपने कभी सोचा है कि कार के अंदर का इंजन आखिर काम कैसे करता है? "
+              "बाहर से दिखने वाली इस तेज गाड़ी के बोनट के अंदर एक चार सिलेंडर इंजन छिपा होता है। "
+              "सबसे पहले इंटेक स्ट्रोक में हवा और पेट्रोल का मिश्रण सिलेंडर के अंदर आता है। "
+              "फिर कंप्रेशन स्ट्रोक में पिस्टन ऊपर उठकर उसे तेजी से दबाता है। "
+              "इसके बाद स्पार्क प्लग से एक चिंगारी निकलती है, और पावर स्ट्रोक में जबरदस्त धमाका पिस्टन को नीचे धकेलता है। "
+              "अंत में एग्जॉस्ट स्ट्रोक में धुआं बाहर निकल जाता है। "
+              "यही चारों सिलेंडर बारी-बारी चलकर क्रैंकशाफ्ट और फ्लाईव्हील को घुमाते हैं, जिससे गाड़ी के पहिये दौड़ते हैं!"
+          )
+
+          async def make_tts():
+              import edge_tts
+              txt = open("SCRIPT_HI.txt", encoding="utf-8").read().strip() if os.path.exists("SCRIPT_HI.txt") else DEFAULT_SCRIPT
+              comm = edge_tts.Communicate(txt, voice="hi-IN-MadhurNeural", rate="+10%")
+              await comm.save("voice/tts.mp3")
+              subprocess.run(["ffmpeg", "-y", "-i", "voice/tts.mp3", "-ar", str(SR), "-ac", "1", "voice/voice.wav"],
+                             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+          if os.path.exists("voice.wav"):
+              subprocess.run(["ffmpeg", "-y", "-i", "voice.wav", "-ar", str(SR), "-ac", "1", "voice/voice.wav"], check=True)
+          elif os.path.exists("voice.mp3"):
+              subprocess.run(["ffmpeg", "-y", "-i", "voice.mp3", "-ar", str(SR), "-ac", "1", "voice/voice.wav"], check=True)
+          else:
+              asyncio.run(make_tts())
+
+          with wave.open("voice/voice.wav", "rb") as wf:
+              voice = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float64) / 32768.0
+          n = len(voice); dur = n / SR
+          t = np.linspace(0, dur, n, endpoint=False)
+
+          rpm = 850 + 680 * (0.5 + 0.5 * np.sin(2 * math.pi * t / max(1.0, dur) - math.pi / 2))
+          phase = 2 * math.pi * np.cumsum(rpm / 30.0) / SR
+          raw_eng = 0.5 * np.sin(phase) + 0.25 * np.sin(2 * phase) + 0.12 * np.sin(3 * phase)
+          b, a = butter(3, 280 / (SR / 2), btype="low")
+          soft_eng = lfilter(b, a, raw_eng) * 0.15
+          pad = (0.038 * np.sin(2 * math.pi * 110.0 * t) + 0.022 * np.sin(2 * math.pi * 164.81 * t)) * (0.78 + 0.22 * np.sin(2 * math.pi * 0.5 * t))
+
+          win = int(0.18 * SR)
+          env = np.convolve(np.abs(voice), np.ones(win) / win, mode="same")
+          duck = np.clip(1.0 - env * 3.0, 0.25, 1.0)
+          mix = voice + (soft_eng + pad) * duck
+          fade = min(int(0.4 * SR), n // 6)
+          mix[:fade] *= np.linspace(0, 1, fade); mix[-fade:] *= np.linspace(1, 0, fade)
+          mix = mix / max(1e-6, np.max(np.abs(mix))) * 0.88
+          pcm = np.int16(np.clip(mix, -1.0, 1.0) * 32767)
+          with wave.open("out/final_mix.wav", "wb") as wf:
+              wf.setnchannels(2); wf.setsampwidth(2); wf.setframerate(SR)
+              wf.writeframes(np.column_stack((pcm, pcm)).tobytes())
+          print(f"Audio ready: {dur:.2f}s")
+          EOF
+          python3 make_audio.py
+
+      - name: Render Simulab Car Intro + Inkworks Engine & Merge
+        run: |
+          cat << 'EOF' > render_combo.py
+          import io, math, os, subprocess, sys, threading, time
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          import numpy as np
+          from PIL import Image, ImageDraw
+          from playwright.sync_api import sync_playwright
+
+          MODE = "${{ inputs.mode }}"
+          FPS = int("${{ inputs.fps }}")
+          W, H = 720, 1280
+          dur = float(subprocess.check_output(
+              ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+               "-of", "default=noprint_wrappers=1:nokey=1", "out/final_mix.wav"], text=True
+          ).strip())
+          CAR_DUR = min(14.0, dur * 0.34)
+          ENG_DUR = dur - CAR_DUR + 0.6  # 0.6s overlap for smooth crossfade
+          print(f"Mode={MODE} | FPS={FPS} | Total={dur:.2f}s (Car={CAR_DUR:.1f}s + Engine={ENG_DUR:.1f}s)")
+
+          def serve(directory):
+              class Q(SimpleHTTPRequestHandler):
+                  def __init__(self, *a, **kw): super().__init__(*a, directory=directory, **kw)
+                  def log_message(self, *a): pass
+              srv = ThreadingHTTPServer(("127.0.0.1", 0), Q)
+              threading.Thread(target=srv.serve_forever, daemon=True).start()
+              return srv, srv.server_address[1]
+
+          def crop_simulab_car(png_bytes):
+              # Crop clean 3D car assembly/cutaway band (removes top/bottom English sheet text)
+              src = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+              sw, sh = src.size
+              band = src.crop((0, int(sh * 0.14), sw, int(sh * 0.56)))
+              bg = Image.new("RGB", (W, H), (244, 243, 238))
+              target_w = W
+              target_h = int(band.height * (target_w / band.width))
+              band_resized = band.resize((target_w, target_h), Image.Resampling.LANCZOS)
+              bg.paste(band_resized, (0, (H - target_h) // 2))
+              return bg
+
+          SAFE_HIDE_JS = """
+          () => {
+            document.querySelectorAll('button, input, select').forEach(el => {
+              let bar = el.parentElement;
+              while (bar && bar !== document.body) {
+                if (bar.querySelector('canvas')) break;
+                bar.style.visibility = 'hidden';
+                bar.style.opacity = '0';
+                bar = bar.parentElement;
+              }
+              el.style.visibility = 'hidden';
+            });
+          }
+          """
+
+          # 1. SIMULAB 3D CAR INTRO
+          srv1, port1 = serve(os.path.abspath("simulab/demos/lab25-f1/dist"))
+          car_thumbs = []
+          with sync_playwright() as p:
+              br = p.chromium.launch(headless=True, args=[
+                  "--use-gl=angle", "--use-angle=swiftshader",
+                  "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"
+              ])
+              page = br.new_page(viewport={"width": 1080, "height": 1520})
+              page.goto(f"http://127.0.0.1:{port1}/index.html", wait_until="load", timeout=60000)
+              page.wait_for_timeout(4000)
+
+              probe = crop_simulab_car(page.screenshot(type="png"))
+              if float(np.asarray(probe, dtype=np.float32).std()) < 10.0:
+                  print("ERROR: Simulab blank frame!"); sys.exit(1)
+
+              if MODE == "qa_only":
+                  for k in range(3):
+                      page.wait_for_timeout(2000)
+                      car_thumbs.append(crop_simulab_car(page.screenshot(type="png")))
+              else:
+                  n_car = max(24, int(round(CAR_DUR * FPS)))
+                  ff = subprocess.Popen([
+                      "ffmpeg", "-y", "-f", "image2pipe", "-vcodec", "png", "-r", str(FPS),
+                      "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                      "-pix_fmt", "yuv420p", "out/part_car.mp4"
+                  ], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                  t0 = time.time()
+                  for i in range(n_car):
+                      img = crop_simulab_car(page.screenshot(type="png"))
+                      buf = io.BytesIO(); img.save(buf, format="PNG")
+                      ff.stdin.write(buf.getvalue())
+                      if i in (0, n_car // 2, n_car - 1):
+                          car_thumbs.append(img)
+                      if (i + 1) % 48 == 0 or i + 1 == n_car:
+                          rate = (i + 1) / max(0.01, time.time() - t0)
+                          print(f"[CAR] {i+1}/{n_car} ({(i+1)/n_car*100:.0f}%) | {rate:.2f} fps", flush=True)
+                  ff.stdin.close(); ff.wait()
+              br.close()
+          srv1.shutdown()
+
+          # 2. INKWORKS 3D 4-CYLINDER ENGINE
+          srv2, port2 = serve(os.path.abspath("inkworks/skills/inkworks/kit"))
+          eng_thumbs = []
+          with sync_playwright() as p:
+              br = p.chromium.launch(headless=True, args=[
+                  "--use-gl=angle", "--use-angle=swiftshader",
+                  "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"
+              ])
+              page = br.new_page(viewport={"width": W, "height": H})
+              page.goto(f"http://127.0.0.1:{port2}/?m=engine&layout=figure", wait_until="load", timeout=60000)
+              page.wait_for_timeout(3500)
+              page.evaluate(SAFE_HIDE_JS)
+              page.wait_for_timeout(400)
+
+              probe = Image.open(io.BytesIO(page.screenshot(type="png"))).convert("RGB")
+              if float(np.asarray(probe, dtype=np.float32).std()) < 12.0:
+                  print("ERROR: Inkworks blank frame!"); sys.exit(1)
+
+              if MODE == "qa_only":
+                  for k in range(3):
+                      page.wait_for_timeout(1200)
+                      eng_thumbs.append(Image.open(io.BytesIO(page.screenshot(type="png"))).convert("RGB"))
+              else:
+                  n_eng = max(24, int(round(ENG_DUR * FPS)))
+                  ff = subprocess.Popen([
+                      "ffmpeg", "-y", "-f", "image2pipe", "-vcodec", "png", "-r", str(FPS),
+                      "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                      "-pix_fmt", "yuv420p", "out/part_eng.mp4"
+                  ], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                  t0 = time.time()
+                  cx, cy = W * 0.5, H * 0.46
+                  dragging = False
+                  for i in range(n_eng):
+                      u = i / max(1, n_eng - 1)
+                      if i == 12:
+                          page.mouse.move(cx, cy); page.mouse.down(); dragging = True
+                      elif dragging and i < n_eng - 12:
+                          page.mouse.move(cx + math.sin(u * math.pi * 2.0) * (W * 0.16), cy + math.sin(u * math.pi) * (H * 0.03))
+                      elif i == n_eng - 12 and dragging:
+                          page.mouse.up(); dragging = False
+                      png = page.screenshot(type="png")
+                      ff.stdin.write(png)
+                      if i in (0, n_eng // 2, n_eng - 1):
+                          eng_thumbs.append(Image.open(io.BytesIO(png)).convert("RGB"))
+                      if (i + 1) % 48 == 0 or i + 1 == n_eng:
+                          rate = (i + 1) / max(0.01, time.time() - t0)
+                          print(f"[ENGINE] {i+1}/{n_eng} ({(i+1)/n_eng*100:.0f}%) | {rate:.2f} fps", flush=True)
+                  ff.stdin.close(); ff.wait()
+              br.close()
+          srv2.shutdown()
+
+          # Save 3x2 dual contact sheet (top row = Simulab car, bottom row = Inkworks engine)
+          sheet = Image.new("RGB", (360 * 3, 640 * 2), (244, 243, 238))
+          for idx, im in enumerate((car_thumbs + eng_thumbs)[:6]):
+              th = im.resize((360, 640), Image.Resampling.LANCZOS)
+              d = ImageDraw.Draw(th)
+              d.rectangle([8, 8, 175, 38], fill=(0, 0, 0))
+              label = f"CAR #{idx+1}" if idx < 3 else f"ENGINE #{idx-2}"
+              d.text((14, 15), label, fill=(255, 255, 255))
+              r, c = divmod(idx, 3)
+              sheet.paste(th, (c * 360, r * 640))
+          sheet.save("out/combo_contact_sheet.png")
+
+          if MODE == "full":
+              offset = max(0.1, CAR_DUR - 0.6)
+              subprocess.run([
+                  "ffmpeg", "-y",
+                  "-i", "out/part_car.mp4", "-i", "out/part_eng.mp4", "-i", "out/final_mix.wav",
+                  "-filter_complex", f"[0:v][1:v]xfade=transition=fade:duration=0.6:offset={offset:.2f}[v]",
+                  "-map", "[v]", "-map", "2:a:0",
+                  "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                  "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                  "out/combo_final_short.mp4"
+              ], check=True)
+              print("FINAL COMBO VIDEO READY:", round(os.path.getsize("out/combo_final_short.mp4")/(1024*1024), 2), "MB")
+          EOF
+          python3 render_combo.py
+
+      - name: Upload Combo Video & Dual Contact Sheet
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: combo-car-engine-short
+          path: |
+            out/combo_contact_sheet.png
+            out/combo_final_short.mp4
+          retention-days: 14
