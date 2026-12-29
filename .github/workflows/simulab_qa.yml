@@ -1,0 +1,84 @@
+name: Simulab 3D Car QA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Setup Node 20 & Python 3.11
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Clone official Simulab & build 3D Car (lab25-f1)
+        run: |
+          git clone --depth 1 https://github.com/ecapri-dev/simulab-skill.git simulab
+          cd simulab
+          node tools/build.mjs demos/lab25-f1
+          ls -lh demos/lab25-f1/dist/
+
+      - name: Install Playwright & Chromium
+        run: |
+          pip install -q playwright pillow numpy
+          python -m playwright install --with-deps chromium
+
+      - name: Capture 9:16 Contact Sheet of Simulab 3D Car
+        run: |
+          mkdir -p out
+          cat << 'EOF' > qa_simulab.py
+          import io, os, threading
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          from PIL import Image, ImageDraw
+          from playwright.sync_api import sync_playwright
+
+          DIST_DIR = os.path.abspath("simulab/demos/lab25-f1/dist")
+          class Q(SimpleHTTPRequestHandler):
+              def __init__(self, *a, **kw): super().__init__(*a, directory=DIST_DIR, **kw)
+              def log_message(self, *a): pass
+
+          srv = ThreadingHTTPServer(("127.0.0.1", 0), Q)
+          port = srv.server_address[1]
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+          url = f"http://127.0.0.1:{port}/index.html"
+
+          thumbs = []
+          with sync_playwright() as p:
+              br = p.chromium.launch(headless=True, args=[
+                  "--use-gl=angle", "--use-angle=swiftshader",
+                  "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"
+              ])
+              page = br.new_page(viewport={"width": 720, "height": 1280})
+              page.goto(url, wait_until="load", timeout=60000)
+              page.wait_for_timeout(4000)
+              for idx in range(9):
+                  page.wait_for_timeout(2000)
+                  png = page.screenshot(type="png")
+                  img = Image.open(io.BytesIO(png)).convert("RGB").resize((360, 640), Image.Resampling.LANCZOS)
+                  d = ImageDraw.Draw(img)
+                  d.rectangle([8, 8, 130, 38], fill=(0, 0, 0))
+                  d.text((14, 15), f"Simulab #{idx+1}", fill=(255, 255, 255))
+                  thumbs.append(img)
+              br.close()
+          srv.shutdown()
+
+          sheet = Image.new("RGB", (360 * 3, 640 * 3), (245, 245, 245))
+          for i, th in enumerate(thumbs):
+              r, c = divmod(i, 3)
+              sheet.paste(th, (c * 360, r * 640))
+          sheet.save("out/simulab_contact_sheet.png")
+          print("Simulab QA sheet saved!")
+          EOF
+          python3 qa_simulab.py
+
+      - name: Upload Simulab Contact Sheet
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulab-3d-car-qa
+          path: out/simulab_contact_sheet.png
+          retention-days: 7
