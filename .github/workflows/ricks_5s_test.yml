@@ -1,0 +1,79 @@
+name: Ricks Style 5s Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      template:
+        description: "3D World Template"
+        required: true
+        default: "diorama"
+        type: choice
+        options:
+          - diorama
+          - bridge
+          - rail
+          - court
+          - palace
+
+permissions:
+  contents: read
+
+env:
+  REMOTION_GL: swangle
+
+jobs:
+  test-5s:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Setup Node 20 & Python 3.11
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg & Python packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libgl1 libgbm1 libnss3 libasound2t64 || sudo apt-get install -y -qq ffmpeg libgl1 libgbm1 libnss3 libasound2
+          pip install -q pillow numpy
+
+      - name: Clone antigravity-animation-skills
+        run: git clone --depth 1 https://github.com/enraidev/antigravity-animation-skills.git skills-repo
+
+      - name: Scaffold 3D Cartoon Project
+        run: |
+          node skills-repo/skills/cartoon-3d-short/scripts/init_project.mjs my-short \
+            --template "${{ inputs.template }}" \
+            --slug test-short \
+            --comp TestShort
+          cd my-short
+          npm install --no-audit --no-fund
+          ls -la src/
+
+      - name: Render 5-Second Fast Test (Half-Res, CPU swangle)
+        run: |
+          cd my-short
+          COMP=$(npx remotion compositions src/index.ts 2>/dev/null | awk '/^[A-Za-z0-9_-]+[[:space:]]/{print $1; exit}')
+          if [ -z "$COMP" ]; then COMP="TestShort"; fi
+          echo "Using composition: $COMP"
+          npx remotion render src/index.ts "$COMP" out/test_5s.mp4 \
+            --frames=0-149 \
+            --scale=0.5 \
+            --gl=swangle \
+            --concurrency=2 \
+            --timeout=120000
+          ffmpeg -y -i out/test_5s.mp4 -vf "fps=1.2,scale=360:-1,tile=3x2" -frames:v 1 out/contact_sheet.png || true
+          ls -lh out/
+
+      - name: Upload 5s Video & Contact Sheet
+        uses: actions/upload-artifact@v4
+        with:
+          name: ricks-5s-test-${{ inputs.template }}
+          path: |
+            my-short/out/test_5s.mp4
+            my-short/out/contact_sheet.png
+          if-no-files-found: warn
