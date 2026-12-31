@@ -60,7 +60,7 @@ jobs:
           COMP="TestShort"
           
           npx remotion render src/index.ts "$COMP" out/test_5s.mp4 \
-            --frames=0-149 \
+            --frames=0-119 \
             --scale=0.5 \
             --gl=swangle \
             --concurrency=2 \
