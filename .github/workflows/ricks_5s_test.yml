@@ -57,9 +57,8 @@ jobs:
       - name: Render 5-Second Fast Test (Half-Res, CPU swangle)
         run: |
           cd my-short
-          COMP=$(npx remotion compositions src/index.ts 2>/dev/null | awk '/^[A-Za-z0-9_-]+[[:space:]]/{print $1; exit}')
-          if [ -z "$COMP" ]; then COMP="TestShort"; fi
-          echo "Using composition: $COMP"
+          COMP="TestShort"
+          
           npx remotion render src/index.ts "$COMP" out/test_5s.mp4 \
             --frames=0-149 \
             --scale=0.5 \
