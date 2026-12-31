@@ -60,6 +60,7 @@ jobs:
           COMP="TestShort"
           mkdir -p public/court/src
           curl -fsSL -o public/court/src/kloofendal_48d_partly_cloudy_puresky_2k.hdr https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/kloofendal_48d_partly_cloudy_puresky_2k.hdr
+          ls -R public; grep -rn staticFile src/ || true
           npx remotion render src/index.ts "$COMP" out/test_5s.mp4 \
             --frames=0-119 \
             --scale=0.5 \
